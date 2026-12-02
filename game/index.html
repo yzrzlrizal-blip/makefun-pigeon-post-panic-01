@@ -232,11 +232,11 @@ function drawBird() {
 }
 function drawHUD() {
   ctx.fillStyle = "rgba(25,16,48,.55)";
-  ctx.fillRect(14, 12, 250, 64);
+  ctx.fillRect(W / 2 - 125, 12, 250, 64);
   ctx.fillStyle = "#fff"; ctx.font = "700 30px system-ui, sans-serif";
-  ctx.fillText("SCORE " + score, 26, 40);
+  ctx.fillText("SCORE " + score, W / 2 - 113, 40);
   ctx.font = "700 20px system-ui, sans-serif"; ctx.fillStyle = "#ffd23e";
-  ctx.fillText("✉ " + letters + "   ♥".repeat(0) + "❤".repeat(lives) + "♡".repeat(3 - lives), 26, 66);
+  ctx.fillText("✉ " + letters + "   " + "❤".repeat(lives) + "♡".repeat(3 - lives), W / 2 - 113, 66);
   ctx.fillStyle = "#fff"; ctx.font = "700 18px system-ui, sans-serif";
   ctx.fillText("BEST " + best, W - 110, 38);
 }
