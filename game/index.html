@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pigeon Post Panic</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; padding: 0; background: #1b1030; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 177.78vh); height: min(100vh, 56.25vw); display: block;
+           background: #2a1745; box-shadow: 0 0 60px rgba(0,0,0,.6); }
+  #hint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+          color: #ffd23e; font: 700 15px/1.4 system-ui, sans-serif; letter-spacing: .04em;
+          text-shadow: 0 2px 6px rgba(0,0,0,.7); pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540"></canvas>
+<div id="hint">SPACE / CLICK / TAP to flap &nbsp;•&nbsp; R to restart &nbsp;•&nbsp; ?demo=1 autopilot</div>
+<script>
+"use strict";
+/* Pigeon Post Panic — one prompt, one file.
+   A pigeon courier flaps through a city skyline at dusk, dodging
+   buildings and hawks while collecting letters. 3 lives, score, game over. */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = 960, H = 540, GROUND = 500;
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+
+/* Seeded RNG so every run (and the demo) plays the same city. */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261202);
+
+let state = "ready";           // ready | playing | over
+let score = 0, letters = 0, lives = 3, best = 0;
+let time = 0, speed = 150, spawnT = 0, hawkT = 4, invuln = 0, flash = 0;
+let buildings = [], hawks = [], mail = [], puffs = [];
+const bird = { x: 180, y: 250, vy: 0, r: 17, wing: 0 };
+
+function reset() {
+  state = "playing"; score = 0; letters = 0; lives = 3;
+  time = 0; speed = 150; spawnT = 0; hawkT = 4; invuln = 0; flash = 0;
+  buildings = []; hawks = []; mail = []; puffs = [];
+  bird.y = 250; bird.vy = 0;
+}
+function flap() {
+  if (state === "ready") { reset(); return; }
+  if (state === "over") { reset(); return; }
+  bird.vy = -330;
+  for (let i = 0; i < 5; i++)
+    puffs.push({ x: bird.x - 14, y: bird.y + 10, vx: -40 - rand() * 40, vy: 30 + rand() * 40, life: .4 });
+}
+function gapCenter(b) { return b.gapY + b.gapH / 2; }
+
+function spawnBuilding() {
+  const gapH = 165 - Math.min(35, time * 0.4);
+  const gapY = 60 + rand() * (GROUND - 60 - gapH);
+  buildings.push({ x: W + 20, w: 74, gapY, gapH, passed: false, hue: 18 + rand() * 22 });
+  if (rand() < 0.7)
+    mail.push({ x: W + 57, y: gapY + gapH / 2 + (rand() - 0.5) * (gapH - 60), got: false, bob: rand() * 6 });
+}
+function spawnHawk() {
+  hawks.push({ x: W + 30, y: 70 + rand() * 330, t: rand() * 6, amp: 24 + rand() * 30, hit: false });
+}
+function loseLife() {
+  if (invuln > 0 || state !== "playing") return;
+  lives -= 1; invuln = 1.6; flash = 0.25; bird.vy = -260;
+  if (lives <= 0) { state = "over"; best = Math.max(best, score); }
+}
+function circleRect(cx, cy, r, rx, ry, rw, rh) {
+  const nx = Math.max(rx, Math.min(cx, rx + rw));
+  const ny = Math.max(ry, Math.min(cy, ry + rh));
+  return (cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r;
+}
+function update(dt) {
+  time += dt;
+  speed = 150 + Math.min(90, time * 1.5);
+  if (state === "playing") {
+    bird.vy = Math.min(520, bird.vy + 980 * dt);
+    bird.y += bird.vy * dt;
+    bird.wing += dt * (bird.vy < 0 ? 22 : 12);
+    if (bird.y > GROUND - bird.r) { bird.y = GROUND - bird.r; loseLife(); }
+    if (bird.y < bird.r) { bird.y = bird.r; bird.vy = 0; }
+    spawnT -= dt;
+    if (spawnT <= 0) { spawnBuilding(); spawnT = 1.55; }
+    hawkT -= dt;
+    if (hawkT <= 0) { spawnHawk(); hawkT = 3.4 + rand() * 2.2; }
+    for (const b of buildings) {
+      b.x -= speed * dt;
+      if (!b.passed && b.x + b.w < bird.x) { b.passed = true; score += 1; }
+      if (invuln <= 0 &&
+          (circleRect(bird.x, bird.y, bird.r - 3, b.x, 0, b.w, b.gapY) ||
+           circleRect(bird.x, bird.y, bird.r - 3, b.x, b.gapY + b.gapH, b.w, GROUND - b.gapY - b.gapH)))
+        loseLife();
+    }
+    buildings = buildings.filter(b => b.x + b.w > -40);
+    for (const hk of hawks) {
+      hk.x -= (speed + 70) * dt; hk.t += dt;
+      const hy = hk.y + Math.sin(hk.t * 2.2) * hk.amp;
+      if (invuln <= 0 && !hk.hit) {
+        const dx = bird.x - hk.x, dy = bird.y - hy;
+        if (dx * dx + dy * dy < (bird.r + 15) * (bird.r + 15)) { hk.hit = true; loseLife(); }
+      }
+    }
+    hawks = hawks.filter(hk => hk.x > -60);
+    for (const m of mail) {
+      m.x -= speed * dt; m.bob += dt * 3;
+      if (!m.got) {
+        const dx = bird.x - m.x, dy = bird.y - (m.y + Math.sin(m.bob) * 5);
+        if (dx * dx + dy * dy < (bird.r + 16) * (bird.r + 16)) {
+          m.got = true; letters += 1; score += 10;
+        }
+      }
+    }
+    mail = mail.filter(m => m.x > -40 && !m.got);
+    if (invuln > 0) invuln -= dt;
+    if (flash > 0) flash -= dt;
+    if (DEMO) autopilot();
+  }
+  for (const p of puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  puffs = puffs.filter(p => p.life > 0);
+}
+function autopilot() {
+  let target = null;
+  for (const b of buildings) if (b.x + b.w > bird.x - 10) { target = gapCenter(b); break; }
+  if (target === null) target = 260;
+  if (bird.y > target + 8 && bird.vy > -60) flap();
+  if (bird.y > GROUND - 70 && bird.vy > 0) flap();
+}
+
+/* ---------- drawing ---------- */
+function sky() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#2a1745"); g.addColorStop(.55, "#7b2d6e"); g.addColorStop(.8, "#e2603f");
+  g.addColorStop(1, "#ffb347");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#ffd23e";
+  ctx.beginPath(); ctx.arc(815, 92, 34, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "rgba(255,210,62,.25)";
+  ctx.beginPath(); ctx.arc(815, 92, 52, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  for (let i = 0; i < 26; i++) {
+    const sx = (i * 137.5) % W, sy = (i * 53.7) % 150;
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+}
+function skyline() {
+  ctx.fillStyle = "#3a2050";
+  for (let i = 0; i < 14; i++) {
+    const bx = i * 72 - ((time * 22) % 72), bh = 60 + ((i * 47) % 90);
+    ctx.fillRect(bx, GROUND - bh - 40, 58, bh + 40);
+  }
+  ctx.fillStyle = "#ffd23e";
+  for (let i = 0; i < 14; i++) {
+    const bx = i * 72 - ((time * 22) % 72);
+    for (let wy = 0; wy < 3; wy++)
+      if ((i * 7 + wy * 3) % 5 !== 0)
+        ctx.fillRect(bx + 10 + wy * 16, GROUND - 120 + wy * 26, 6, 8);
+  }
+}
+function drawBuilding(b) {
+  ctx.fillStyle = `hsl(${b.hue}, 38%, 24%)`;
+  ctx.fillRect(b.x, 0, b.w, b.gapY);
+  ctx.fillRect(b.x, b.gapY + b.gapH, b.w, GROUND - b.gapY - b.gapH);
+  ctx.fillStyle = `hsl(${b.hue}, 45%, 32%)`;
+  ctx.fillRect(b.x, b.gapY - 8, b.w, 8);
+  ctx.fillRect(b.x, b.gapY + b.gapH, b.w, 8);
+  ctx.fillStyle = "rgba(255,210,62,.9)";
+  for (let wy = 14; wy < b.gapY - 14; wy += 34)
+    if ((wy * 7 + b.x) % 3 !== 0) ctx.fillRect(b.x + 12, wy, 10, 13);
+  for (let wy = b.gapY + b.gapH + 14; wy < GROUND - 14; wy += 34)
+    if ((wy * 7 + b.x) % 3 !== 0) ctx.fillRect(b.x + 12, wy, 10, 13);
+}
+function drawHawk(hk) {
+  const hy = hk.y + Math.sin(hk.t * 2.2) * hk.amp;
+  const flap = Math.sin(hk.t * 9) * 10;
+  ctx.fillStyle = "#241a2e";
+  ctx.beginPath();
+  ctx.moveTo(hk.x - 26, hy - flap); ctx.lineTo(hk.x - 2, hy); ctx.lineTo(hk.x - 26, hy + 12 + flap);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(hk.x + 24, hy - flap); ctx.lineTo(hk.x + 2, hy); ctx.lineTo(hk.x + 24, hy + 12 + flap);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(hk.x, hy, 16, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(hk.x - 16, hy - 2); ctx.lineTo(hk.x - 26, hy - 6); ctx.lineTo(hk.x - 24, hy + 2);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#ffd23e";
+  ctx.beginPath(); ctx.arc(hk.x - 8, hy - 3, 2.2, 0, Math.PI * 2); ctx.fill();
+}
+function drawMail(m) {
+  const y = m.y + Math.sin(m.bob) * 5;
+  ctx.save(); ctx.translate(m.x, y); ctx.rotate(Math.sin(m.bob * 0.7) * 0.12);
+  ctx.fillStyle = "#fff8e7"; ctx.fillRect(-13, -9, 26, 18);
+  ctx.strokeStyle = "#c41c83"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-13, -9); ctx.lineTo(0, 2); ctx.lineTo(13, -9); ctx.stroke();
+  ctx.fillStyle = "#c41c83"; ctx.beginPath(); ctx.arc(0, 2, 3.4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function drawBird() {
+  if (invuln > 0 && Math.floor(time * 12) % 2 === 0) return;
+  const flapA = Math.sin(bird.wing) * 0.9;
+  ctx.save(); ctx.translate(bird.x, bird.y);
+  ctx.rotate(Math.max(-0.45, Math.min(0.5, bird.vy / 700)));
+  ctx.fillStyle = "#8d99ae";
+  ctx.beginPath(); ctx.ellipse(0, 0, 20, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#6c7a93";
+  ctx.beginPath(); ctx.ellipse(-4, -8 + flapA * 6, 13, 6, -0.5 - flapA * 0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#2ec4b6";
+  ctx.beginPath(); ctx.ellipse(12, -2, 7, 9, 0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#8d99ae";
+  ctx.beginPath(); ctx.arc(15, -8, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ffb703";
+  ctx.beginPath(); ctx.moveTo(23, -9); ctx.lineTo(31, -6); ctx.lineTo(23, -4); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#191419";
+  ctx.beginPath(); ctx.arc(17, -10, 2.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ffb703";
+  ctx.beginPath(); ctx.ellipse(-16, 4, 7, 4, 0.5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  for (const p of puffs) {
+    ctx.fillStyle = `rgba(255,255,255,${Math.max(0, p.life * 1.4)})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function drawHUD() {
+  ctx.fillStyle = "rgba(25,16,48,.55)";
+  ctx.fillRect(14, 12, 250, 64);
+  ctx.fillStyle = "#fff"; ctx.font = "700 30px system-ui, sans-serif";
+  ctx.fillText("SCORE " + score, 26, 40);
+  ctx.font = "700 20px system-ui, sans-serif"; ctx.fillStyle = "#ffd23e";
+  ctx.fillText("✉ " + letters + "   ♥".repeat(0) + "❤".repeat(lives) + "♡".repeat(3 - lives), 26, 66);
+  ctx.fillStyle = "#fff"; ctx.font = "700 18px system-ui, sans-serif";
+  ctx.fillText("BEST " + best, W - 110, 38);
+}
+function drawCenter(title, sub, sub2) {
+  ctx.fillStyle = "rgba(20,10,40,.62)"; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd23e"; ctx.font = "800 64px system-ui, sans-serif";
+  ctx.fillText(title, W / 2, 220);
+  ctx.fillStyle = "#fff"; ctx.font = "600 26px system-ui, sans-serif";
+  ctx.fillText(sub, W / 2, 272);
+  if (sub2) { ctx.fillStyle = "#ffb3d9"; ctx.font = "600 22px system-ui, sans-serif"; ctx.fillText(sub2, W / 2, 312); }
+  ctx.textAlign = "left";
+}
+function frame(now) {
+  const dt = Math.min(0.033, (now - (frame.last || now)) / 1000 || 0.016);
+  frame.last = now;
+  update(dt);
+  sky(); skyline();
+  ctx.fillStyle = "#241533"; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = "#ffd23e";
+  for (let x = -((time * speed) % 48); x < W; x += 48) ctx.fillRect(x, GROUND, 26, 5);
+  for (const b of buildings) drawBuilding(b);
+  for (const m of mail) drawMail(m);
+  for (const hk of hawks) drawHawk(hk);
+  drawBird();
+  drawHUD();
+  if (flash > 0) { ctx.fillStyle = `rgba(255,60,60,${flash * 1.6})`; ctx.fillRect(0, 0, W, H); }
+  if (state === "ready")
+    drawCenter("PIGEON POST PANIC", "Flap through the skyline. Dodge buildings & hawks.", "Collect letters for +10. Press SPACE or click to start.");
+  if (state === "over")
+    drawCenter("GAME OVER", "Score " + score + "  •  Letters " + letters + "  •  Best " + best, "Press R or click to fly again.");
+  requestAnimationFrame(frame);
+}
+addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "ArrowUp") { e.preventDefault(); flap(); }
+  if (e.code === "KeyR" && state === "over") reset();
+});
+addEventListener("pointerdown", () => flap());
+if (DEMO) setTimeout(() => { if (state === "ready") reset(); }, 700);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
